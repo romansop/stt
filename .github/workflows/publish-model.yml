@@ -9,7 +9,9 @@ on:
 permissions:
   contents: write
 
-concurrency: publish-nemotron-int8
+concurrency:
+  group: publish-nemotron-int8
+  cancel-in-progress: true
 
 jobs:
   publish:
@@ -21,21 +23,23 @@ jobs:
       MODEL: sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11
       TAG: nemotron-3.5-560ms-int8
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Download and verify upstream release
         shell: bash
         run: |
           set -euo pipefail
           archive="$MODEL.tar.bz2"
-          release_id=$(gh api repos/k2-fsa/sherpa-onnx/releases/tags/asr-models --jq .id)
-          digest=$(gh api --paginate "repos/k2-fsa/sherpa-onnx/releases/$release_id/assets?per_page=100" \
-            --jq ".[] | select(.name == \"$archive\") | .digest")
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           curl -fL --retry 3 -o "$archive" "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$archive"
-          printf '%s  %s\n' "${digest#sha256:}" "$archive" > SHA256SUMS
+          printf '%s  %s\n' c6bf5e0df765f9d5b43bc9e0536d4b4b3e7d40bdf5ecf13e45f134c51c05ae3a "$archive" > SHA256SUMS
           shasum -a 256 -c SHA256SUMS
           curl -fL --retry 3 -o OpenMDW-1.1.txt \
-            https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/main/OpenMDW-1.1.txt
-          grep -qi 'Open Model Data Warehouse' OpenMDW-1.1.txt
+            https://raw.githubusercontent.com/OpenMDW/OpenMDW/main/1.1/LICENSE.OpenMDW-1.1
+          grep -q 'OpenMDW License Agreement, version 1.1' OpenMDW-1.1.txt
           cat > NOTICE.txt <<'EOF'
           “Nemotron” model family © NVIDIA CORPORATION & AFFILIATES.
           Licensed under the NVIDIA Open Model Data Warehouse License Agreement v1.1 (OpenMDW-1.1).
@@ -46,38 +50,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          tar -xf "$MODEL.tar.bz2"
-          python3 -m venv .venv
-          .venv/bin/python -m pip install sherpa-onnx==1.13.6
-          .venv/bin/python - <<'PY'
-          import os
-          import wave
-          from pathlib import Path
-          import numpy as np
-          import sherpa_onnx
-
-          folder = Path(os.environ["MODEL"])
-          recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
-              tokens=str(folder / "tokens.txt"),
-              encoder=str(folder / "encoder.int8.onnx"),
-              decoder=str(folder / "decoder.int8.onnx"),
-              joiner=str(folder / "joiner.int8.onnx"),
-              provider="cpu",
-          )
-          stream = recognizer.create_stream()
-          stream.set_option("language", "ja")
-          with wave.open(str(folder / "test_wavs" / "ja.wav")) as audio:
-              assert audio.getnchannels() == 1 and audio.getsampwidth() == 2
-              samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
-              stream.accept_waveform(audio.getframerate(), samples.astype(np.float32) / 32768)
-          stream.accept_waveform(16000, np.zeros(16000, dtype=np.float32))
-          stream.input_finished()
-          while recognizer.is_ready(stream):
-              recognizer.decode_stream(stream)
-          text = recognizer.get_result(stream)
-          print(text)
-          assert any("\u3040" <= char <= "\u9fff" for char in text), text
-          PY
+          mkdir -p models
+          tar -xf "$MODEL.tar.bz2" -C models
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python transcribe.py --language ja --wav "models/$MODEL/test_wavs/ja.wav" | tee transcript.txt
+          .venv/bin/python -c 'from pathlib import Path; text = Path("transcript.txt").read_text(); assert any("\u3040" <= char <= "\u9fff" for char in text), text'
       - name: Publish model archive, checksum, and license
         shell: bash
         run: |

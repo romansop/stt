@@ -1,0 +1,96 @@
+name: Publish Nemotron ONNX
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/publish-model.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: publish-nemotron-int8
+
+jobs:
+  publish:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      MODEL: sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11
+      TAG: nemotron-3.5-560ms-int8
+    steps:
+      - name: Download and verify upstream release
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$MODEL.tar.bz2"
+          release_id=$(gh api repos/k2-fsa/sherpa-onnx/releases/tags/asr-models --jq .id)
+          digest=$(gh api --paginate "repos/k2-fsa/sherpa-onnx/releases/$release_id/assets?per_page=100" \
+            --jq ".[] | select(.name == \"$archive\") | .digest")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          curl -fL --retry 3 -o "$archive" "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$archive"
+          printf '%s  %s\n' "${digest#sha256:}" "$archive" > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+          curl -fL --retry 3 -o OpenMDW-1.1.txt \
+            https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/main/OpenMDW-1.1.txt
+          grep -qi 'Open Model Data Warehouse' OpenMDW-1.1.txt
+          cat > NOTICE.txt <<'EOF'
+          “Nemotron” model family © NVIDIA CORPORATION & AFFILIATES.
+          Licensed under the NVIDIA Open Model Data Warehouse License Agreement v1.1 (OpenMDW-1.1).
+          This is the sherpa-onnx INT8 streaming transducer export of NVIDIA Nemotron-3.5 ASR Streaming 0.6B, with 560 ms chunks. The archive is mirrored byte for byte.
+          EOF
+      - name: Transcribe the bundled Japanese WAV on Apple silicon
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          tar -xf "$MODEL.tar.bz2"
+          python3 -m venv .venv
+          .venv/bin/python -m pip install sherpa-onnx==1.13.6
+          .venv/bin/python - <<'PY'
+          import os
+          import wave
+          from pathlib import Path
+          import numpy as np
+          import sherpa_onnx
+
+          folder = Path(os.environ["MODEL"])
+          recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
+              tokens=str(folder / "tokens.txt"),
+              encoder=str(folder / "encoder.int8.onnx"),
+              decoder=str(folder / "decoder.int8.onnx"),
+              joiner=str(folder / "joiner.int8.onnx"),
+              provider="cpu",
+          )
+          stream = recognizer.create_stream()
+          stream.set_option("language", "ja")
+          with wave.open(str(folder / "test_wavs" / "ja.wav")) as audio:
+              assert audio.getnchannels() == 1 and audio.getsampwidth() == 2
+              samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
+              stream.accept_waveform(audio.getframerate(), samples.astype(np.float32) / 32768)
+          stream.accept_waveform(16000, np.zeros(16000, dtype=np.float32))
+          stream.input_finished()
+          while recognizer.is_ready(stream):
+              recognizer.decode_stream(stream)
+          text = recognizer.get_result(stream)
+          print(text)
+          assert any("\u3040" <= char <= "\u9fff" for char in text), text
+          PY
+      - name: Publish model archive, checksum, and license
+        shell: bash
+        run: |
+          set -euo pipefail
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" == false ]]; then
+              echo "Release $TAG is already published."
+              exit 0
+            fi
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+              --title "Nemotron 3.5 ASR Streaming 0.6B — INT8, 560 ms" \
+              --notes "Unmodified sherpa-onnx release archive of NVIDIA Nemotron 3.5 ASR Streaming 0.6B. Includes the OpenMDW-1.1 license and attribution as separate assets."
+          fi
+          gh release upload "$TAG" "$MODEL.tar.bz2" SHA256SUMS OpenMDW-1.1.txt NOTICE.txt --clobber
+          gh release edit "$TAG" --draft=false

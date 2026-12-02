@@ -4,7 +4,7 @@ This repository packages NVIDIA Nemotron-3.5 ASR Streaming 0.6B for local dictat
 
 ## Set up on the Mac
 
-Open the repository folder in VS Code. In the integrated terminal, run `python3 -c 'import platform; print(platform.machine())'` and check for `arm64`. Use native Python 3.12 or 3.13 for the commands below.
+Use native Python 3.12 or 3.13. Check that `python3 -c 'import platform; print(platform.machine())'` prints `arm64`. Clone the repo, then open the `stt` folder in VS Code. Run the setup commands from that folder.
 
 ```bash
 git clone https://github.com/romansop/stt.git
@@ -42,4 +42,4 @@ To check the model without microphone access, use the bundled Japanese audio.
 
 ## Model provenance
 
-The model is the [sherpa-onnx export](https://k2-fsa.github.io/sherpa/onnx/nemo/nemotron-streaming.html) of [NVIDIA Nemotron-3.5 ASR Streaming 0.6B](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). “Nemotron” model family © NVIDIA CORPORATION & AFFILIATES. Licensed under [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/blob/main/OpenMDW-1.1.txt).
+The model is the [sherpa-onnx export](https://k2-fsa.github.io/sherpa/onnx/nemo/nemotron-streaming.html) of [NVIDIA Nemotron-3.5 ASR Streaming 0.6B](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). “Nemotron” model family © NVIDIA CORPORATION & AFFILIATES. Licensed under [OpenMDW-1.1](https://openmdw.ai/license/).
